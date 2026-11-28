@@ -35,8 +35,9 @@ const (
 )
 
 // SongOrderer returns song ids in a smoother order for playing one after the other, holding
-// exactly the ids it was given. An error means the order is unknown.
-type SongOrderer func(ctx context.Context, ids []string) ([]string, error)
+// exactly the ids it was given, with where each song should start and end when it's mixed
+// into the next if that's known. An error means the order is unknown.
+type SongOrderer func(ctx context.Context, ids []string) ([]models.OrderedSong, error)
 
 type Handler struct {
 	logger  *logrus.Logger
@@ -52,14 +53,15 @@ func New(logger *logrus.Logger, shuffleService *shuffle.Service) *Handler {
 }
 
 // SetSongOrderer makes getRandomSongs return its songs in the order the orderer gives, so each
-// song flows into the next. Without one, or when it fails, the weighted shuffle order is kept.
+// song flows into the next, with the orderer's fade times (smartFadeIn/smartFadeOut). Without
+// one, or when it fails, the weighted shuffle order is kept, without fade times.
 // It must be set before the handler serves requests.
 func (h *Handler) SetSongOrderer(orderer SongOrderer) {
 	h.orderer = orderer
 }
 
-// orderSongs re-orders songs with the song orderer, if there is one. The songs are returned
-// as they are when it fails or gives anything but the same songs.
+// orderSongs re-orders songs with the song orderer, if there is one, and sets their fade
+// times. The songs are returned as they are when it fails or gives anything but the same songs.
 func (h *Handler) orderSongs(ctx context.Context, userID string, songs []models.Song) []models.Song {
 	if h.orderer == nil || len(songs) < 2 {
 		return songs
@@ -83,13 +85,14 @@ func (h *Handler) orderSongs(ctx context.Context, userID string, songs []models.
 	}
 
 	result := make([]models.Song, len(ordered))
-	for i, id := range ordered {
-		song, ok := byID[id]
+	for i, o := range ordered {
+		song, ok := byID[o.ID]
 		if !ok {
 			return songs
 		}
+		song.Fade = o.Fade
 		result[i] = song
-		delete(byID, id)
+		delete(byID, o.ID)
 	}
 	return result
 }

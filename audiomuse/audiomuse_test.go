@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/sirupsen/logrus"
+
+	"github.com/syeo66/subsoxy/models"
 )
 
 func testClient(t *testing.T, handler http.HandlerFunc) (*Client, *httptest.Server) {
@@ -33,6 +35,14 @@ func respondWith(ids ...string) http.HandlerFunc {
 	}
 }
 
+func idsOf(songs []models.OrderedSong) []string {
+	ids := make([]string, len(songs))
+	for i, s := range songs {
+		ids[i] = s.ID
+	}
+	return ids
+}
+
 func TestOrderSongsSendsRequestAndUsesOrder(t *testing.T) {
 	var gotAuth, gotPath, gotType string
 	var gotBody smartFadeRequest
@@ -46,7 +56,7 @@ func TestOrderSongsSendsRequestAndUsesOrder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OrderSongs() error = %v", err)
 	}
-	if want := []string{"a", "c", "d", "b"}; !slices.Equal(got, want) {
+	if want := []string{"a", "c", "d", "b"}; !slices.Equal(idsOf(got), want) {
 		t.Errorf("order = %v, want %v", got, want)
 	}
 	if gotPath != "/api/recording_search/smart_fade" {
@@ -93,7 +103,7 @@ func TestOrderSongsLeavesShortAndLongListsAlone(t *testing.T) {
 	}
 	for _, ids := range [][]string{nil, {"a"}, {"a", "b"}, long} {
 		got, err := c.OrderSongs(context.Background(), ids)
-		if err != nil || !slices.Equal(got, ids) {
+		if err != nil || !slices.Equal(idsOf(got), ids) {
 			t.Errorf("OrderSongs(%d ids) = %v, %v; want the input unchanged", len(ids), got, err)
 		}
 	}
@@ -120,7 +130,7 @@ func TestOrderSongsKeepsEverySong(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Equal(got, tt.want) {
+			if !slices.Equal(idsOf(got), tt.want) {
 				t.Errorf("order = %v, want %v", got, tt.want)
 			}
 		})
@@ -176,7 +186,7 @@ func TestOrderSongsBacksOffAfterFailure(t *testing.T) {
 
 	now = now.Add(FailureBackoff + time.Second)
 	got, err := c.OrderSongs(context.Background(), ids)
-	if err != nil || !slices.Equal(got, []string{"a", "c", "b"}) {
+	if err != nil || !slices.Equal(idsOf(got), []string{"a", "c", "b"}) {
 		t.Errorf("after the back-off OrderSongs() = %v, %v", got, err)
 	}
 }
@@ -218,5 +228,65 @@ func TestOrderSongsTimesOut(t *testing.T) {
 func TestNewUsesRequestTimeout(t *testing.T) {
 	if c := New("http://audiomuse", "", logrus.New()); c.http.Timeout != RequestTimeout {
 		t.Errorf("HTTP timeout = %v, want %v", c.http.Timeout, RequestTimeout)
+	}
+}
+
+func TestOrderSongsFadeTimes(t *testing.T) {
+	// The response shape of AudioMuse-AI's smart_fade (PR #1010): fade times in seconds, null
+	// for a song without a neural fingerprint
+	c, _ := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"count": 7, "results": [
+			{"item_id": "a", "fade_in_seconds": 0.0, "fade_out_seconds": 280.5, "duration_seconds": 281.5},
+			{"item_id": "b", "fade_in_seconds": 4.0, "fade_out_seconds": 115.0, "duration_seconds": 130.0},
+			{"item_id": "c", "fade_in_seconds": 21.0, "fade_out_seconds": 0, "duration_seconds": 326.5},
+			{"item_id": "d", "fade_in_seconds": -1, "fade_out_seconds": 100, "duration_seconds": 200},
+			{"item_id": "e", "fade_in_seconds": 3, "fade_out_seconds": null, "duration_seconds": 200},
+			{"item_id": "b", "fade_in_seconds": 9, "fade_out_seconds": 99, "duration_seconds": 130.0},
+			{"item_id": "f", "fade_in_seconds": null, "fade_out_seconds": null, "duration_seconds": null}
+		]}`))
+	})
+
+	got, err := c.OrderSongs(context.Background(), []string{"a", "b", "c", "d", "e", "f", "g"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []models.OrderedSong{
+		// 0 is a valid start: the first song starts at the beginning of its file
+		{ID: "a", Fade: &models.SmartFade{In: 0, Out: 280.5}},
+		{ID: "b", Fade: &models.SmartFade{In: 4, Out: 115}},
+		// An end before the start, a start before the file and a missing time are played whole
+		{ID: "c"},
+		{ID: "d"},
+		{ID: "e"},
+		{ID: "f"},
+		// Not in the answer: goes last, without fade times
+		{ID: "g"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %d songs, want %d: %v", len(got), len(want), idsOf(got))
+	}
+	for i := range want {
+		if got[i].ID != want[i].ID {
+			t.Errorf("song %d = %q, want %q", i, got[i].ID, want[i].ID)
+		}
+		switch {
+		case want[i].Fade == nil && got[i].Fade != nil:
+			t.Errorf("song %q: fade = %+v, want none", got[i].ID, *got[i].Fade)
+		case want[i].Fade != nil && (got[i].Fade == nil || *got[i].Fade != *want[i].Fade):
+			t.Errorf("song %q: fade = %v, want %+v", got[i].ID, got[i].Fade, *want[i].Fade)
+		}
+	}
+}
+
+func TestOrderSongsShortListHasNoFadeTimes(t *testing.T) {
+	c, _ := testClient(t, respondWith())
+	got, err := c.OrderSongs(context.Background(), []string{"a", "b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range got {
+		if s.Fade != nil {
+			t.Errorf("song %q has fade times %+v without AudioMuse", s.ID, *s.Fade)
+		}
 	}
 }

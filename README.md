@@ -10,7 +10,7 @@ A Go proxy that sits between your music client and a Subsonic-compatible server 
 - **Two-week replay prevention**: Songs you played or skipped in the last 14 days are left out, unless there aren't enough other songs. Then the ones you heard longest ago fill the rest.
 - **Filters**: `genre`, `fromYear` and `toYear` work as in the Subsonic API.
 - **Acoustic flow**: If the upstream server provides AudioMuse-AI similarity (`getSonicSimilarTracks`), songs that sound like what you just played get a boost.
-- **Smooth order** (optional): With an [AudioMuse-AI](https://github.com/NeptuneHub/AudioMuse-AI) server configured, the songs of a random list are re-ordered so each flows into the next (smart fade, AudioMuse-AI v3.7.2+).
+- **Smooth order** (optional): With an [AudioMuse-AI](https://github.com/NeptuneHub/AudioMuse-AI) server configured, the songs of a random list are re-ordered so each flows into the next (smart fade, AudioMuse-AI v3.7.2+), with the points where a client can fade from one into the next (`smartFadeIn`/`smartFadeOut`).
 - **Play/skip tracking**: Plays and skips are worked out from scrobbles, with checks for duplicate submissions and long pauses.
 - **Multi-user**: Every user has their own library copy, history and preferences.
 - **Library sync**: The library syncs as soon as a new user's credentials are first seen, and again every hour after that.

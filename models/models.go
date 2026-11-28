@@ -51,6 +51,23 @@ type Song struct {
 	ContentType   string    `json:"contentType,omitempty" xml:"contentType,attr,omitempty"`
 	BitRate       int       `json:"bitRate,omitempty" xml:"bitRate,attr,omitempty"`
 	Size          int64     `json:"size,omitempty" xml:"size,attr,omitempty"`
+	// Where the song starts and ends when it's mixed into its neighbours, if AudioMuse-AI
+	// ordered it (see SmartFade). Only for the answer to a client, never stored.
+	Fade *SmartFade `json:"-" xml:"-"`
+}
+
+// SmartFade is where a song should start (In) and end (Out) when it's mixed into the songs
+// before and after it, in seconds from the start of the file, as AudioMuse-AI's smart fade
+// gives them. A client fades into the next song shortly before Out.
+type SmartFade struct {
+	In  float64
+	Out float64
+}
+
+// OrderedSong is a song id in a smart fade order, with its fade times if they're known
+type OrderedSong struct {
+	ID   string
+	Fade *SmartFade
 }
 
 // Child is a song as returned to Subsonic clients: the API's Child type, without the play
@@ -74,11 +91,16 @@ type Child struct {
 	AlbumID     string `json:"albumId,omitempty" xml:"albumId,attr,omitempty"`
 	ArtistID    string `json:"artistId,omitempty" xml:"artistId,attr,omitempty"`
 	Type        string `json:"type,omitempty" xml:"type,attr,omitempty"`
+	// Not part of the Subsonic API: where the song starts and ends when it's mixed into the
+	// songs before and after it, in seconds from the start of the file. Only on getRandomSongs
+	// answers that AudioMuse-AI ordered, and always both (see SmartFade). 0 is a valid start.
+	SmartFadeIn  *float64 `json:"smartFadeIn,omitempty" xml:"smartFadeIn,attr,omitempty"`
+	SmartFadeOut *float64 `json:"smartFadeOut,omitempty" xml:"smartFadeOut,attr,omitempty"`
 }
 
 // NewChild returns the client-facing form of a song
 func NewChild(song Song) Child {
-	return Child{
+	child := Child{
 		ID:          song.ID,
 		Title:       song.Title,
 		Album:       song.Album,
@@ -97,6 +119,11 @@ func NewChild(song Song) Child {
 		ArtistID:    song.ArtistID,
 		Type:        "music",
 	}
+	if song.Fade != nil {
+		in, out := song.Fade.In, song.Fade.Out
+		child.SmartFadeIn, child.SmartFadeOut = &in, &out
+	}
+	return child
 }
 
 type WeightedSong struct {

@@ -1348,6 +1348,14 @@ func TestHandleScrobblePassesClientTime(t *testing.T) {
 	}
 }
 
+func ordered(ids ...string) []models.OrderedSong {
+	result := make([]models.OrderedSong, len(ids))
+	for i, id := range ids {
+		result[i] = models.OrderedSong{ID: id}
+	}
+	return result
+}
+
 func TestHandleShuffleSongOrderer(t *testing.T) {
 	logger := logrus.New()
 	logger.SetLevel(logrus.WarnLevel)
@@ -1398,14 +1406,14 @@ func TestHandleShuffleSongOrderer(t *testing.T) {
 	}
 
 	t.Run("orders the songs", func(t *testing.T) {
-		handler.SetSongOrderer(func(ctx context.Context, ids []string) ([]string, error) {
+		handler.SetSongOrderer(func(ctx context.Context, ids []string) ([]models.OrderedSong, error) {
 			if len(ids) != 4 {
 				t.Errorf("orderer got %d ids, want 4", len(ids))
 			}
 			sorted := slices.Clone(ids)
 			slices.Sort(sorted)
 			slices.Reverse(sorted)
-			return sorted, nil
+			return ordered(sorted...), nil
 		})
 		if got, want := serve(t), []string{"4", "3", "2", "1"}; !slices.Equal(got, want) {
 			t.Errorf("order = %v, want %v", got, want)
@@ -1414,7 +1422,7 @@ func TestHandleShuffleSongOrderer(t *testing.T) {
 
 	t.Run("keeps the shuffle when ordering fails", func(t *testing.T) {
 		var asked []string
-		handler.SetSongOrderer(func(ctx context.Context, ids []string) ([]string, error) {
+		handler.SetSongOrderer(func(ctx context.Context, ids []string) ([]models.OrderedSong, error) {
 			asked = ids
 			return nil, errors.New("down")
 		})
@@ -1430,13 +1438,102 @@ func TestHandleShuffleSongOrderer(t *testing.T) {
 			"unknown": {"1", "2", "3", "99"},
 			"repeats": {"1", "1", "2", "3"},
 		} {
-			handler.SetSongOrderer(func(ctx context.Context, ids []string) ([]string, error) {
+			handler.SetSongOrderer(func(ctx context.Context, ids []string) ([]models.OrderedSong, error) {
 				asked = ids
-				return answer, nil
+				return ordered(answer...), nil
 			})
 			if got := serve(t); !slices.Equal(got, asked) {
 				t.Errorf("%s: order = %v, want the shuffle order %v", name, got, asked)
 			}
+		}
+	})
+}
+
+func TestHandleShuffleSmartFadeTimes(t *testing.T) {
+	logger := logrus.New()
+	logger.SetLevel(logrus.WarnLevel)
+
+	dbPath := "test_smart_fade.db"
+	defer os.Remove(dbPath)
+
+	db, err := database.New(dbPath, logger)
+	if err != nil {
+		t.Fatalf("Failed to create database: %v", err)
+	}
+	defer db.Close()
+
+	songs := []models.Song{{ID: "1", Title: "Song 1"}, {ID: "2", Title: "Song 2"}, {ID: "3", Title: "Song 3"}}
+	if err := db.StoreSongs("testuser", songs); err != nil {
+		t.Fatalf("Failed to store songs: %v", err)
+	}
+
+	handler := New(logger, shuffle.New(db, logger))
+	serve := func(t *testing.T, format string) string {
+		t.Helper()
+		req := httptest.NewRequest("GET", "/rest/getRandomSongs?u=testuser&size=3&f="+format, nil)
+		w := httptest.NewRecorder()
+		if !handler.HandleShuffle(w, req, "/rest/getRandomSongs") {
+			t.Fatal("HandleShuffle should handle the request")
+		}
+		return w.Body.String()
+	}
+
+	t.Run("without an orderer there are no fade times", func(t *testing.T) {
+		handler.SetSongOrderer(nil)
+		for _, format := range []string{"json", "xml"} {
+			if body := serve(t, format); strings.Contains(body, "smartFade") {
+				t.Errorf("%s: unexpected fade times in %s", format, body)
+			}
+		}
+	})
+
+	handler.SetSongOrderer(func(ctx context.Context, ids []string) ([]models.OrderedSong, error) {
+		return []models.OrderedSong{
+			{ID: "1", Fade: &models.SmartFade{In: 0, Out: 280.5}},
+			{ID: "2", Fade: &models.SmartFade{In: 4, Out: 0.25}},
+			{ID: "3"},
+		}, nil
+	})
+
+	t.Run("JSON", func(t *testing.T) {
+		var resp struct {
+			Response struct {
+				RandomSongs struct {
+					Song []map[string]any `json:"song"`
+				} `json:"randomSongs"`
+			} `json:"subsonic-response"`
+		}
+		if err := json.Unmarshal([]byte(serve(t, "json")), &resp); err != nil {
+			t.Fatalf("bad response: %v", err)
+		}
+		got := resp.Response.RandomSongs.Song
+		if len(got) != 3 {
+			t.Fatalf("got %d songs, want 3", len(got))
+		}
+		// A start of 0 is sent, not left out
+		if got[0]["smartFadeIn"] != 0.0 || got[0]["smartFadeOut"] != 280.5 {
+			t.Errorf("song 1: smartFadeIn=%v smartFadeOut=%v, want 0 and 280.5", got[0]["smartFadeIn"], got[0]["smartFadeOut"])
+		}
+		if got[1]["smartFadeIn"] != 4.0 || got[1]["smartFadeOut"] != 0.25 {
+			t.Errorf("song 2: smartFadeIn=%v smartFadeOut=%v, want 4 and 0.25", got[1]["smartFadeIn"], got[1]["smartFadeOut"])
+		}
+		if _, ok := got[2]["smartFadeIn"]; ok {
+			t.Errorf("song 3 without fade times has smartFadeIn: %v", got[2])
+		}
+		if _, ok := got[2]["smartFadeOut"]; ok {
+			t.Errorf("song 3 without fade times has smartFadeOut: %v", got[2])
+		}
+	})
+
+	t.Run("XML", func(t *testing.T) {
+		body := serve(t, "xml")
+		for _, want := range []string{`id="1"`, `smartFadeIn="0"`, `smartFadeOut="280.5"`, `smartFadeIn="4"`, `smartFadeOut="0.25"`} {
+			if !strings.Contains(body, want) {
+				t.Errorf("missing %s in %s", want, body)
+			}
+		}
+		if strings.Count(body, "smartFadeIn=") != 2 || strings.Count(body, "smartFadeOut=") != 2 {
+			t.Errorf("want fade times on exactly two songs: %s", body)
 		}
 	})
 }

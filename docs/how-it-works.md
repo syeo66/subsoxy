@@ -129,7 +129,16 @@ The call has to be quick, because the client is waiting for it:
 - The answer is only used if it can't lose songs: ids it leaves out are appended, ids it invents or repeats are dropped.
 - On any failure the weighted order is returned, as without AudioMuse-AI.
 
-This uses AudioMuse-AI's own API token and its song ids, which are the upstream server's ids. The fade points it also returns aren't used yet.
+This uses AudioMuse-AI's own API token and its song ids, which are the upstream server's ids.
+
+#### Fade points
+
+AudioMuse-AI also says where each song should start and end when it's mixed into the next (`fade_in_seconds`, `fade_out_seconds`). subsoxy passes them on to the client as two attributes of each `song` that aren't part of the Subsonic API, in seconds from the start of the file (XML attributes or JSON numbers, e.g. `smartFadeIn="4" smartFadeOut="115"`):
+
+- `smartFadeIn`: where the song starts. `0` for the first song.
+- `smartFadeOut`: where it ends; the client fades into the next song shortly before. The last song's is its end.
+
+Both are there or neither: a song AudioMuse-AI has no times for (no neural fingerprint, `null` in its answer), a song it left out, times that don't make sense (a start before the file or an end not after the start) and every answer that wasn't put in a smooth order (no AudioMuse-AI, a failure, a list too short or too long) have none, and the client plays the song whole. Clients that don't know the attributes ignore them.
 
 ### Streaming the library
 

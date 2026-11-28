@@ -1,5 +1,6 @@
 // Package audiomuse talks to an AudioMuse-AI server's own API (not the Navidrome plugin).
-// Its smart fade endpoint puts a list of songs in an order where each one flows into the next.
+// Its smart fade endpoint puts a list of songs in an order where each one flows into the next,
+// and says where each song should start and end when it's mixed into the next.
 package audiomuse
 
 import (
@@ -8,12 +9,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/sirupsen/logrus"
+
+	"github.com/syeo66/subsoxy/models"
 )
 
 const (
@@ -63,21 +67,25 @@ type smartFadeRequest struct {
 type smartFadeResponse struct {
 	Results []struct {
 		ItemID string `json:"item_id"`
+		// null for a song without a neural fingerprint, which is played whole
+		FadeIn  *float64 `json:"fade_in_seconds"`
+		FadeOut *float64 `json:"fade_out_seconds"`
 	} `json:"results"`
 }
 
-// OrderSongs returns ids re-ordered so each song flows into the next. AudioMuse-AI documents
-// that it keeps the first song first, but this isn't checked here. The result always holds
-// exactly the given ids: ids AudioMuse doesn't return are appended in their original order,
-// and ids it invents or repeats are dropped. A list that is too short or too long to order
-// is returned as it is.
+// OrderSongs returns ids re-ordered so each song flows into the next, with the fade times
+// AudioMuse gave for each. AudioMuse-AI documents that it keeps the first song first, but this
+// isn't checked here. The result always holds exactly the given ids: ids AudioMuse doesn't
+// return are appended in their original order without fade times, and ids it invents or
+// repeats are dropped. A list that is too short or too long to order is returned as it is,
+// without fade times.
 //
 // An error means the order is unknown, and the caller should keep its own. After one, the
 // next calls fail at once for FailureBackoff.
-func (c *Client) OrderSongs(ctx context.Context, ids []string) ([]string, error) {
+func (c *Client) OrderSongs(ctx context.Context, ids []string) ([]models.OrderedSong, error) {
 	if len(ids) < 3 || len(ids) > MaxSongs {
 		// With two songs the first is fixed and the second has nowhere else to go
-		return ids, nil
+		return unordered(ids), nil
 	}
 
 	c.mu.Lock()
@@ -100,7 +108,7 @@ func (c *Client) OrderSongs(ctx context.Context, ids []string) ([]string, error)
 	return mergeOrder(ids, ordered), nil
 }
 
-func (c *Client) smartFade(ctx context.Context, ids []string) ([]string, error) {
+func (c *Client) smartFade(ctx context.Context, ids []string) ([]models.OrderedSong, error) {
 	body, err := json.Marshal(smartFadeRequest{ItemIDs: ids})
 	if err != nil {
 		return nil, err
@@ -132,34 +140,58 @@ func (c *Client) smartFade(ctx context.Context, ids []string) ([]string, error) 
 		return nil, fmt.Errorf("audiomuse: unreadable smart_fade response: %w", err)
 	}
 
-	ordered := make([]string, 0, len(decoded.Results))
+	ordered := make([]models.OrderedSong, 0, len(decoded.Results))
 	for _, r := range decoded.Results {
-		ordered = append(ordered, r.ItemID)
+		ordered = append(ordered, models.OrderedSong{ID: r.ItemID, Fade: fade(r.FadeIn, r.FadeOut)})
 	}
 	return ordered, nil
 }
 
-// mergeOrder returns the ids in the order AudioMuse gave. Anything it left out goes last in
-// its original order, and anything it added or repeated is ignored, so no song is lost or
-// invented. An empty answer leaves the original order.
-func mergeOrder(original, ordered []string) []string {
+// fade returns the fade times if both are given and make sense: a start at or after the
+// beginning of the file and an end after the start. Anything else is played whole.
+func fade(in, out *float64) *models.SmartFade {
+	if in == nil || out == nil {
+		return nil
+	}
+	if math.IsNaN(*in) || math.IsInf(*in, 0) || math.IsNaN(*out) || math.IsInf(*out, 0) {
+		return nil
+	}
+	if *in < 0 || *out <= *in {
+		return nil
+	}
+	return &models.SmartFade{In: *in, Out: *out}
+}
+
+func unordered(ids []string) []models.OrderedSong {
+	result := make([]models.OrderedSong, len(ids))
+	for i, id := range ids {
+		result[i] = models.OrderedSong{ID: id}
+	}
+	return result
+}
+
+// mergeOrder returns the ids in the order AudioMuse gave, with its fade times. Anything it
+// left out goes last in its original order without fade times, and anything it added or
+// repeated is ignored (a repeat's fade times too), so no song is lost or invented. An empty
+// answer leaves the original order.
+func mergeOrder(original []string, ordered []models.OrderedSong) []models.OrderedSong {
 	known := make(map[string]bool, len(original))
 	for _, id := range original {
 		known[id] = true
 	}
 
-	result := make([]string, 0, len(original))
+	result := make([]models.OrderedSong, 0, len(original))
 	placed := make(map[string]bool, len(original))
-	for _, id := range ordered {
-		if known[id] && !placed[id] {
-			placed[id] = true
-			result = append(result, id)
+	for _, song := range ordered {
+		if known[song.ID] && !placed[song.ID] {
+			placed[song.ID] = true
+			result = append(result, song)
 		}
 	}
 	for _, id := range original {
 		if !placed[id] {
 			placed[id] = true
-			result = append(result, id)
+			result = append(result, models.OrderedSong{ID: id})
 		}
 	}
 	return result
