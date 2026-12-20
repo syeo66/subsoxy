@@ -349,6 +349,25 @@ func scrobbleTime(times []string, i int, now time.Time) time.Time {
 	return now
 }
 
+// HandleReportPlayback passes an OpenSubsonic reportPlayback on to skip detection: a song
+// that is playing (or starting) may be one the client didn't send a "now playing" scrobble
+// for, see shuffle.Service.ProcessPlaybackStart. Paused and stopped reports, and podcasts,
+// change nothing. The request is always forwarded.
+func (h *Handler) HandleReportPlayback(w http.ResponseWriter, r *http.Request, endpoint string, processPlaybackStart func(userID, client, songID string)) bool {
+	userID := r.FormValue("u")
+	songID := r.FormValue("mediaId")
+	state := r.FormValue("state")
+	if userID == "" || r.FormValue("mediaType") != "song" || (state != "playing" && state != "starting") {
+		return false
+	}
+	if err := ValidateSongID(songID); err != nil {
+		h.logger.WithError(err).Warn("Invalid media ID in reportPlayback request")
+		return false
+	}
+	processPlaybackStart(userID, r.FormValue("c"), songID)
+	return false
+}
+
 func (h *Handler) HandleScrobble(w http.ResponseWriter, r *http.Request, endpoint string, recordFunc func(userID, songID, eventType string, at time.Time), setLastPlayed func(string, string), processScrobbleFunc func(userID, client, songID string, isSubmission bool, clientTime *time.Time) bool) bool {
 	userID := r.FormValue("u") // Also parses the form if that hasn't happened yet
 	songIDs := r.Form["id"]

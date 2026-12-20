@@ -392,17 +392,33 @@ func (s *Service) ProcessScrobble(userID, client, songID string, isSubmission bo
 func (s *Service) ProcessScrobbleAt(userID, client, songID string, isSubmission bool, clientTime *time.Time, recordSkipFunc func(userID string, song *models.Song, at time.Time)) bool {
 	// recordSkipFunc runs after s.mu is released: it writes to the database and may call
 	// back into the service (e.g. InvalidateEmpiricalPriors), which takes s.mu itself.
-	skippedSong, skippedAt, shouldRecord := s.updateScrobbleState(userID, client, songID, isSubmission, clientTime)
+	skippedSong, skippedAt, shouldRecord := s.updateScrobbleState(userID, client, songID, isSubmission, clientTime, false)
 	if skippedSong != nil {
 		recordSkipFunc(userID, skippedSong, skippedAt)
 	}
 	return shouldRecord
 }
 
+// ProcessPlaybackStart handles an OpenSubsonic reportPlayback saying that songID is playing
+// on the player (userID, client). If it's a different song from the player's last scrobble,
+// it's taken as that song's "now playing" (see ProcessScrobbleAt), so a client that reports
+// songs starting only this way, and scrobbles only plays (Lumae), gets its skips detected.
+// The same song again (a resume, a periodic position report, a client that sent "now
+// playing" itself, like Voidweaver) changes nothing: it would turn a play into a pending
+// song otherwise, and the next song would make it a skip. Reports carry no time, so the gap
+// is measured by arrival.
+func (s *Service) ProcessPlaybackStart(userID, client, songID string, recordSkipFunc func(userID string, song *models.Song, at time.Time)) {
+	skippedSong, skippedAt, _ := s.updateScrobbleState(userID, client, songID, false, nil, true)
+	if skippedSong != nil {
+		recordSkipFunc(userID, skippedSong, skippedAt)
+	}
+}
+
 // updateScrobbleState updates the user's last scrobble under s.mu. It returns the previous
 // song if it should be recorded as skipped, when it was skipped, and whether a play event
-// should be recorded.
-func (s *Service) updateScrobbleState(userID, client, songID string, isSubmission bool, clientTime *time.Time) (*models.Song, time.Time, bool) {
+// should be recorded. With onlyNewSong, nothing changes if songID is the player's last song,
+// see ProcessPlaybackStart.
+func (s *Service) updateScrobbleState(userID, client, songID string, isSubmission bool, clientTime *time.Time, onlyNewSong bool) (*models.Song, time.Time, bool) {
 	// Fetch current song details to get duration (before locking, as it queries the database)
 	currentSongs, err := s.db.GetSongsByIDs(userID, []string{songID})
 	var currentSong *models.Song
@@ -427,6 +443,9 @@ func (s *Service) updateScrobbleState(userID, client, songID string, isSubmissio
 	// Check if there was a previous scrobble from this player
 	player := playerKey(userID, client)
 	lastScrobble, hadPreviousScrobble := s.lastScrobble[player]
+	if onlyNewSong && hadPreviousScrobble && lastScrobble.Song.ID == songID {
+		return nil, time.Time{}, false
+	}
 
 	// Check if this is a duplicate submission for the same song
 	// This prevents double-counting when clients retry or send multiple submission=true requests

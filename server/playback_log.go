@@ -18,9 +18,8 @@ var playbackParams = map[string][]string{
 }
 
 // logPlayback logs a request to an endpoint a client can report playback with, at info
-// level, so it's visible without -log-level debug. Only /rest/scrobble is acted on (see
-// docs/how-it-works.md): this shows what a client sends there, and what else it sends that
-// is passed through. It must run after the form is parsed.
+// level, so it's visible without -log-level debug: it shows how a client reports playback
+// (see docs/how-it-works.md). It must run after the form is parsed.
 func (ps *ProxyServer) logPlayback(r *http.Request, endpoint string) {
 	name := strings.TrimPrefix(endpoint, "/rest/")
 	params, ok := playbackParams[name]
@@ -32,7 +31,8 @@ func (ps *ProxyServer) logPlayback(r *http.Request, endpoint string) {
 		"endpoint": logsafe.String(endpoint),
 		"user":     logsafe.Username(r.FormValue("u")),
 		"client":   logsafe.String(r.FormValue("c")),
-		"handled":  name == "scrobble", // reportPlayback and the rest are only forwarded
+		// getNowPlaying is only forwarded
+		"handled": name != "getNowPlaying",
 	}
 	for _, param := range params {
 		// Repeated (several songs in one scrobble) values are all shown
@@ -41,9 +41,23 @@ func (ps *ProxyServer) logPlayback(r *http.Request, endpoint string) {
 			values = append(values, logsafe.String(v))
 		}
 		if len(values) > 0 {
-			fields[param] = strings.Join(values, ",")
+			fields[logKey(param)] = strings.Join(values, ",")
 		}
+	}
+	if name == "scrobble" && len(r.Form["submission"]) == 0 {
+		// Subsonic's default, which HandleScrobble follows: a scrobble without it counts
+		// as a play
+		fields["submission"] = "true (default)"
 	}
 
 	ps.logger.WithFields(fields).Info("Playback request")
+}
+
+// logKey is the log field for a request parameter: "time" would clash with logrus's own
+// timestamp, which renames it to "fields.time"
+func logKey(param string) string {
+	if param == "time" {
+		return "scrobble_time"
+	}
+	return param
 }

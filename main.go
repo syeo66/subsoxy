@@ -37,6 +37,10 @@ func main() {
 		return handlers.HandleScrobble(w, r, endpoint, proxyServer.RecordPlayEventAt, proxyServer.SetLastPlayed, proxyServer.ProcessScrobbleAt)
 	})
 
+	proxyServer.AddAuthenticatedHook("/rest/reportPlayback", func(w http.ResponseWriter, r *http.Request, endpoint string) bool {
+		return handlers.HandleReportPlayback(w, r, endpoint, proxyServer.ProcessPlaybackStart)
+	})
+
 	proxyServer.AddAuthenticatedHook("/rest/getRandomSongs", func(w http.ResponseWriter, r *http.Request, endpoint string) bool {
 		return handlers.HandleShuffle(w, r, endpoint)
 	})

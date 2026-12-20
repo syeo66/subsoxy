@@ -1163,18 +1163,26 @@ func (ps *ProxyServer) ProcessScrobble(userID, client, songID string, isSubmissi
 // the time the next song started (see shuffle.Service.ProcessScrobbleAt).
 // Returns true if a play event should be recorded, false if it's a duplicate submission
 func (ps *ProxyServer) ProcessScrobbleAt(userID, client, songID string, isSubmission bool, clientTime *time.Time) bool {
-	recordSkipFunc := func(userID string, song *models.Song, at time.Time) {
-		err := ps.db.RecordPlayEventAt(userID, song.ID, "skip", at)
-		if err != nil {
-			ps.logger.WithError(err).WithFields(logrus.Fields{
-				"user_id": userID,
-				"song_id": song.ID,
-			}).Error("Failed to record skip event from pending song processing")
-			return
-		}
-		ps.shuffle.InvalidateEmpiricalPriors(userID)
+	return ps.shuffle.ProcessScrobbleAt(userID, client, songID, isSubmission, clientTime, ps.recordSkip)
+}
+
+// ProcessPlaybackStart handles a reportPlayback saying a song is playing, see
+// shuffle.Service.ProcessPlaybackStart
+func (ps *ProxyServer) ProcessPlaybackStart(userID, client, songID string) {
+	ps.shuffle.ProcessPlaybackStart(userID, client, songID, ps.recordSkip)
+}
+
+// recordSkip records a skip that skip detection found
+func (ps *ProxyServer) recordSkip(userID string, song *models.Song, at time.Time) {
+	err := ps.db.RecordPlayEventAt(userID, song.ID, "skip", at)
+	if err != nil {
+		ps.logger.WithError(err).WithFields(logrus.Fields{
+			"user_id": userID,
+			"song_id": song.ID,
+		}).Error("Failed to record skip event from pending song processing")
+		return
 	}
-	return ps.shuffle.ProcessScrobbleAt(userID, client, songID, isSubmission, clientTime, recordSkipFunc)
+	ps.shuffle.InvalidateEmpiricalPriors(userID)
 }
 
 // fetchSimilarSongs queries the upstream's getSonicSimilarTracks endpoint provided by the

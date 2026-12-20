@@ -29,15 +29,16 @@ func TestLogPlayback(t *testing.T) {
 	request("/rest/scrobble", url.Values{
 		"u": {"alice"}, "c": {"Lumae"}, "id": {"1", "2"}, "time": {"10", "20"}, "submission": {"false"},
 	})
+	request("/rest/scrobble", url.Values{"u": {"alice"}, "c": {"lumae"}, "id": {"3"}})
 	request("/rest/getAlbum", url.Values{"u": {"alice"}, "id": {"1"}})
 
 	entries := hook.AllEntries()
-	if len(entries) != 2 {
-		t.Fatalf("expected 2 playback log entries, got %d", len(entries))
+	if len(entries) != 3 {
+		t.Fatalf("expected 3 playback log entries, got %d", len(entries))
 	}
 
 	report := entries[0].Data
-	if report["handled"] != false || report["state"] != "paused" || report["mediaId"] != "42" ||
+	if report["handled"] != true || report["state"] != "paused" || report["mediaId"] != "42" ||
 		report["ignoreScrobble"] != "false" || report["client"] != "Lumae" {
 		t.Errorf("unexpected reportPlayback entry: %v", report)
 	}
@@ -48,8 +49,12 @@ func TestLogPlayback(t *testing.T) {
 	}
 
 	scrobble := entries[1].Data
-	if scrobble["handled"] != true || scrobble["id"] != "1,2" || scrobble["time"] != "10,20" ||
+	if scrobble["handled"] != true || scrobble["id"] != "1,2" || scrobble["scrobble_time"] != "10,20" ||
 		scrobble["submission"] != "false" {
 		t.Errorf("unexpected scrobble entry: %v", scrobble)
+	}
+
+	if implicit := entries[2].Data; implicit["submission"] != "true (default)" {
+		t.Errorf("a scrobble without submission should log the default, got %v", implicit)
 	}
 }

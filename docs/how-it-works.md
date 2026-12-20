@@ -10,9 +10,9 @@ All data is kept per user. Each user has their own songs, events and statistics 
 
 ## Play and skip detection
 
-Only `/rest/scrobble` affects tracking. `/rest/stream` is forwarded untouched, so a client that preloads tracks doesn't produce fake skips.
+Only `/rest/scrobble` and `/rest/reportPlayback` affect tracking, and both are still forwarded. `/rest/stream` is forwarded untouched, so a client that preloads tracks doesn't produce fake skips.
 
-To see what a client reports, look for `Playback request` lines in the log (info level): one for each `scrobble`, `reportPlayback` (OpenSubsonic's pause/resume/position report, which is only forwarded) and `getNowPlaying`, with the client name, user, and the parameters that matter (`id`, `time`, `submission`, `state`, `positionMs`, `ignoreScrobble`, ...). `handled=true` means subsoxy acts on it. Credentials are never logged.
+To see what a client reports, look for `Playback request` lines in the log (info level): one for each `scrobble`, `reportPlayback` (OpenSubsonic's playing/paused/stopped report, see below) and `getNowPlaying`, with the client name, user, and the parameters that matter (`id`, `time` as `scrobble_time`, `submission`, with `true (default)` when the client leaves it out, `state`, `positionMs`, `ignoreScrobble`, ...). `handled=true` means subsoxy acts on it. Credentials are never logged.
 
 For each of a user's players, told apart by the client name in the `c` parameter, Subsoxy remembers the last scrobble it saw, so playing on two devices at once doesn't make each look like it skips the other's songs. When a new scrobble arrives:
 
@@ -34,6 +34,8 @@ For each of a user's players, told apart by the client name in the `c` parameter
 A skip measured by the client's clock is recorded at the `time` of the scrobble that followed it, when the next song started (now if that's in the future); otherwise it's recorded now.
 
 **Client requirements:** this works because the client sends a "now playing" scrobble (`submission=false`) when a track starts, and a `submission=true` scrobble once its play threshold is reached. [Voidweaver](https://github.com/syeo66/voidweaver) does both for every track, and queues and retries scrobbles while offline. With a client that only sends `submission=true`, plays are still counted but skips are never detected. When a skip is detected also depends on the client's scrobble threshold. In Voidweaver that's configurable: a minimum play time or percentage, whichever comes first.
+
+**`reportPlayback`.** Some clients don't send a "now playing" scrobble, but report each song with OpenSubsonic's `reportPlayback` instead and scrobble only plays. [Lumae](https://github.com/rendyhd/lumae) does: `state=playing` when a song starts and every minute or so, `paused`, `stopped`, all with `ignoreScrobble=true`, and one scrobble without `submission` once a song is half played. So a `reportPlayback` with `state=playing` or `starting` for a song that isn't the player's last one counts as that song's "now playing", and the rules above apply: a song stopped before its scrobble is a skip once the next one starts. A report for the same song (a resume, a position update, or a client like Voidweaver that sent "now playing" itself and reports only pauses) changes nothing, so it can't turn a play back into a pending song. `paused` and `stopped` are ignored: Lumae sends a `stopped` with the previous song's position when the next one starts. Reports carry no `time`, so the gap is measured by arrival, and they aren't sent offline, so Lumae's offline skips aren't seen. Plays are only counted from scrobbles, also for a report with `ignoreScrobble=false`.
 
 A scrobble can name several songs (repeated `id`, each with an optional matching `time`), for example plays a client queued while offline. Each one is handled in turn. A play is recorded at its `time`, or now if that's in the future.
 

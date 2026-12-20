@@ -36,6 +36,7 @@ A **hook** is `func(w http.ResponseWriter, r *http.Request, endpoint string) boo
 | Path | Handler | Forwards? |
 |------|---------|-----------|
 | `/rest/scrobble` | `HandleScrobble`: play/skip detection | yes |
+| `/rest/reportPlayback` | `HandleReportPlayback`: a song reported playing as its "now playing" for skip detection | yes |
 | `/rest/getRandomSongs` | `HandleShuffle`: weighted shuffle | no |
 | `/debug` (with `-debug-mode`) | `HandleDebug`: HTML weight table | no |
 

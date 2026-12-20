@@ -1537,3 +1537,39 @@ func TestHandleShuffleSmartFadeTimes(t *testing.T) {
 		}
 	})
 }
+
+func TestHandleReportPlayback(t *testing.T) {
+	logger := logrus.New()
+	logger.SetLevel(logrus.WarnLevel)
+	handler := New(logger, nil)
+
+	cases := []struct {
+		query string
+		want  string // the song passed on, or "" for none
+	}{
+		{"u=red&c=lumae&mediaId=1&mediaType=song&state=playing&positionMs=0", "1"},
+		{"u=red&c=lumae&mediaId=1&mediaType=song&state=starting&positionMs=0", "1"},
+		{"u=red&c=lumae&mediaId=1&mediaType=song&state=paused&positionMs=10", ""},
+		{"u=red&c=lumae&mediaId=1&mediaType=song&state=stopped&positionMs=10", ""},
+		{"u=red&c=lumae&mediaId=1&mediaType=podcast&state=playing&positionMs=0", ""},
+		{"u=red&c=lumae&mediaType=song&state=playing&positionMs=0", ""},
+		{"c=lumae&mediaId=1&mediaType=song&state=playing&positionMs=0", ""},
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest("GET", "/rest/reportPlayback?"+tc.query, nil)
+		got := ""
+		gotClient := ""
+		handled := handler.HandleReportPlayback(httptest.NewRecorder(), req, "/rest/reportPlayback", func(userID, client, songID string) {
+			got, gotClient = songID, client
+		})
+		if handled {
+			t.Errorf("%s: should be forwarded", tc.query)
+		}
+		if got != tc.want {
+			t.Errorf("%s: passed on %q, want %q", tc.query, got, tc.want)
+		}
+		if got != "" && gotClient != "lumae" {
+			t.Errorf("%s: client %q, want lumae", tc.query, gotClient)
+		}
+	}
+}
