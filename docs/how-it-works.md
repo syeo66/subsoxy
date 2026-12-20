@@ -12,6 +12,8 @@ All data is kept per user. Each user has their own songs, events and statistics 
 
 Only `/rest/scrobble` affects tracking. `/rest/stream` is forwarded untouched, so a client that preloads tracks doesn't produce fake skips.
 
+To see what a client reports, look for `Playback request` lines in the log (info level): one for each `scrobble`, `reportPlayback` (OpenSubsonic's pause/resume/position report, which is only forwarded) and `getNowPlaying`, with the client name, user, and the parameters that matter (`id`, `time`, `submission`, `state`, `positionMs`, `ignoreScrobble`, ...). `handled=true` means subsoxy acts on it. Credentials are never logged.
+
 For each of a user's players, told apart by the client name in the `c` parameter, Subsoxy remembers the last scrobble it saw, so playing on two devices at once doesn't make each look like it skips the other's songs. When a new scrobble arrives:
 
 | Situation | Result |

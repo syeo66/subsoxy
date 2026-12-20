@@ -344,6 +344,8 @@ func (ps *ProxyServer) proxyHandler(w http.ResponseWriter, r *http.Request) {
 		hookEndpoint = strings.TrimSuffix(endpoint, ".view")
 	}
 
+	ps.logPlayback(r, hookEndpoint)
+
 	needsAuth := ps.authRequired[hookEndpoint]
 	authenticated := false
 
